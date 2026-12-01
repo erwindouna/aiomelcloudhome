@@ -42,6 +42,12 @@ _RETRY_WAIT_MIN = 0.5
 _RETRY_WAIT_MAX = 2.0
 
 
+def _get_key(data: dict[str, Any], key: str) -> Any:
+    """Return a value by key, ignoring key casing (the API mixes camelCase and PascalCase)."""
+    key = key.casefold()
+    return next((value for name, value in data.items() if name.casefold() == key), None)
+
+
 class MELCloudHome:
     """Asynchronous client for the Melcloud Home API."""
 
@@ -295,13 +301,9 @@ class MELCloudHome:
         if not data:
             return None
         try:
-            datasets: list[dict[str, object]] = data[0].get("datasets", [])
-            for dataset in datasets:
-                label = str(dataset.get("label", ""))
-                if "OUTDOOR_TEMPERATURE" in label.upper():
-                    points: list[dict[str, object]] = dataset.get("data", [])  # type: ignore[assignment]
-                    if points:
-                        return float(points[-1]["y"])  # type: ignore[arg-type]
+            for dataset in _get_key(data[0], "datasets") or []:
+                if "OUTDOOR_TEMPERATURE" in str(_get_key(dataset, "label")).upper() and (points := _get_key(dataset, "data")):
+                    return float(_get_key(points[-1], "y"))
         except (IndexError, KeyError, TypeError, ValueError):
             return None
         return None
