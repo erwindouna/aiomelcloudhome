@@ -384,6 +384,80 @@ async def test_auth_refresh_success_stores_tokens() -> None:
         assert auth.access_token == "new_access"
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(
+            [
+                {
+                    "datasets": [
+                        {"label": "OUTDOOR_TEMPERATURE", "data": [{"x": "2026-12-01T06:30:00", "y": 4.3}, {"x": "2026-12-01T08:48:13", "y": 4.7}]}
+                    ]
+                }
+            ],
+            id="camel_case",
+        ),
+        pytest.param(
+            [
+                {
+                    "ReportPeriod": 1,
+                    "Datasets": [
+                        {
+                            "Id": "outside_temperature",
+                            "Label": "REPORT.TREND_SUMMARY_REPORT.DATASET.LABELS.OUTDOOR_TEMPERATURE",
+                            "Data": [{"X": "2026-12-01T06:30:00", "Y": 4.3}, {"X": "2026-12-01T08:48:13.6048673", "Y": 4.7}],
+                        }
+                    ],
+                }
+            ],
+            id="pascal_case",
+        ),
+        pytest.param(
+            [
+                {
+                    "Datasets": [
+                        {"label": "OUTDOOR_TEMPERATURE", "Data": [{"x": "2026-12-01T06:30:00", "Y": 4.3}, {"X": "2026-12-01T08:48:13", "y": 4.7}]}
+                    ]
+                }
+            ],
+            id="mixed_case",
+        ),
+    ],
+)
+async def test_get_outdoor_temperature_key_casing(
+    aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome, data: list[dict[str, Any]]
+) -> None:
+    """Test that the trend summary is parsed regardless of the key casing."""
+    aresponses.add(
+        "mobile.bff.melcloudhome.com",
+        "/report/v1/trendsummary",
+        "GET",
+        aresponses.Response(status=200, text=json.dumps(data), headers={"Content-Type": "application/json"}),
+    )
+    assert await melcloudhome_client.get_outdoor_temperature("unit-1") == 4.7
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param([{"datasets": None}], id="null_datasets"),
+        pytest.param([{"Datasets": [{"Label": "OUTDOOR_TEMPERATURE", "Data": None}]}], id="null_data"),
+        pytest.param([{"Datasets": [{"Label": "OUTDOOR_TEMPERATURE", "Data": [{"X": "2026-12-01T08:48:13"}]}]}], id="missing_y"),
+    ],
+)
+async def test_get_outdoor_temperature_no_value(
+    aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome, data: list[dict[str, Any]]
+) -> None:
+    """Test that get_outdoor_temperature returns None when the dataset holds no usable value."""
+    aresponses.add(
+        "mobile.bff.melcloudhome.com",
+        "/report/v1/trendsummary",
+        "GET",
+        aresponses.Response(status=200, text=json.dumps(data), headers={"Content-Type": "application/json"}),
+    )
+    assert await melcloudhome_client.get_outdoor_temperature("unit-1") is None
+
+
 async def test_get_outdoor_temperature_malformed_data(aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome) -> None:
     """Test that get_outdoor_temperature returns None when the response is malformed."""
     aresponses.add(
