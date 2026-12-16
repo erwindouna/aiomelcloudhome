@@ -9,7 +9,6 @@ from typing import Any, Self
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout
 from aiohttp.hdrs import METH_GET, METH_POST, METH_PUT
-from pydantic import ValidationError
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 from yarl import URL
 
@@ -169,7 +168,7 @@ class MELCloudHome:
         data = await self._request("/context")
         try:
             return UserContext.model_validate(data)
-        except ValidationError as err:
+        except ValueError as err:
             raise MelCloudHomeConnectionError("Unexpected context response") from err
 
     def stream_updates(self) -> AsyncIterator[UnitStateDelta]:
@@ -304,7 +303,7 @@ class MELCloudHome:
         measure_data: list[dict[str, object]] = data.get("measureData", [])
         try:
             entries = [MeasurementEntry.model_validate(entry) for entry in measure_data]
-        except ValidationError as err:
+        except ValueError as err:
             raise MelCloudHomeConnectionError("Unexpected energy telemetry response") from err
         if not entries:
             return []
