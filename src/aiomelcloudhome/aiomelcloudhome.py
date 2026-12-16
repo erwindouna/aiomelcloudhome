@@ -9,7 +9,7 @@ from typing import Any, Self
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout
 from aiohttp.hdrs import METH_GET, METH_POST, METH_PUT
-from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
 from yarl import URL
 
 from aiomelcloudhome.models.telemetry import MeasurementEntry, TelemetryValue
@@ -126,10 +126,18 @@ class MELCloudHome:
             "User-Agent": f"aiomelcloudhome/{VERSION}",
         }
 
+        def _should_retry(err: BaseException) -> bool:
+            if not isinstance(err, (MelCloudHomeTimeoutError, MelCloudHomeConnectionError)):
+                return False
+            if method != METH_GET:
+                _LOGGER.debug("Not retrying %s %s, only GET requests are retried: %s", method, url, err)
+                return False
+            return True
+
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(_RETRY_ATTEMPTS),
             wait=wait_exponential(min=_RETRY_WAIT_MIN, max=_RETRY_WAIT_MAX),
-            retry=retry_if_exception_type((MelCloudHomeTimeoutError, MelCloudHomeConnectionError)),
+            retry=retry_if_exception(_should_retry),
             reraise=True,
         ):
             with attempt:

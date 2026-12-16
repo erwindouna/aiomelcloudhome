@@ -1,6 +1,7 @@
 """Additional tests to increase coverage for the MELCloudHome client and auth."""
 
 import json
+import logging
 import socket
 from datetime import datetime
 from typing import Any
@@ -130,6 +131,37 @@ async def test_request_retries_transient_errors_then_succeeds(aresponses: Respon
 
     assert ctx.buildings == []
     assert call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("method", "expected_calls", "expected_logs"),
+    [
+        ("GET", _RETRY_ATTEMPTS, 0),
+        ("PUT", 1, 1),
+        ("POST", 1, 1),
+    ],
+)
+async def test_only_get_requests_are_retried(
+    caplog: pytest.LogCaptureFixture,
+    melcloudhome_client: MELCloudHome,
+    method: str,
+    expected_calls: int,
+    expected_logs: int,
+) -> None:
+    """Only GET requests are retried; control commands are sent once."""
+    caplog.set_level(logging.DEBUG)
+    with (
+        patch("asyncio.sleep", AsyncMock()),
+        patch.object(melcloudhome_client._session, "request", side_effect=aiohttp.ServerTimeoutError()) as mock_request,
+        pytest.raises(MelCloudHomeTimeoutError),
+    ):
+        await melcloudhome_client._request("/monitor/ataunit/u1", method=method)
+
+    assert mock_request.call_count == expected_calls
+    assert (
+        caplog.text.count(f"Not retrying {method} https://mobile.bff.melcloudhome.com/monitor/ataunit/u1, only GET requests are retried")
+        == expected_logs
+    )
 
 
 async def test_get_outdoor_temperature_no_matching_dataset(aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome) -> None:
