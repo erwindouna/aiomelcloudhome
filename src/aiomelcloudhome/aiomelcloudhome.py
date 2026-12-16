@@ -9,6 +9,7 @@ from typing import Any, Self
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout
 from aiohttp.hdrs import METH_GET, METH_POST, METH_PUT
+from pydantic import ValidationError
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 from yarl import URL
 
@@ -123,6 +124,10 @@ class MELCloudHome:
                         timeout=ClientTimeout(total=timeout or self._request_timeout),
                     )
                     response.raise_for_status()
+                    if response.content_length == 0 or response.status in (204, 304):
+                        return {}
+                    _LOGGER.debug("API response for %s %s: %s", method, uri, await response.text())
+                    data = await response.json(content_type=None)
                 except TimeoutError as err:
                     raise MelCloudHomeTimeoutError(f"Request timed out: {err}") from err
                 except ClientResponseError as err:
@@ -135,18 +140,17 @@ class MELCloudHome:
                             raise MelCloudHomeConnectionError(f"Connection error: {err}") from err
                 except (ClientError, socket.gaierror) as err:
                     raise MelCloudHomeConnectionError(f"Connection error: {err}") from err
-
-        try:
-            if response.content_length == 0 or response.status in (204, 304):
-                return {}
-            _LOGGER.debug("API response for %s %s: %s", method, uri, await response.text())
-            return await response.json(content_type=None)
-        except (ClientError, socket.gaierror) as err:
-            raise MelCloudHomeConnectionError(f"Connection error: {err}") from err
+                except ValueError as err:
+                    raise MelCloudHomeConnectionError(f"Unexpected response for {uri}") from err
+        return data
 
     async def get_context(self) -> UserContext:
         """Fetch the full user context (all buildings and devices)."""
-        return UserContext.model_validate(await self._request("/context"))
+        data = await self._request("/context")
+        try:
+            return UserContext.model_validate(data)
+        except ValidationError as err:
+            raise MelCloudHomeConnectionError("Unexpected context response") from err
 
     def stream_updates(self) -> AsyncIterator[UnitStateDelta]:
         """Yield live unit-state deltas over the WebSocket, as an alternative to polling."""
@@ -278,7 +282,10 @@ class MELCloudHome:
         data = await self._request(f"/telemetry/telemetry/energy/{unit_id}", params=params)
 
         measure_data: list[dict[str, object]] = data.get("measureData", [])
-        entries = [MeasurementEntry.model_validate(entry) for entry in measure_data]
+        try:
+            entries = [MeasurementEntry.model_validate(entry) for entry in measure_data]
+        except ValidationError as err:
+            raise MelCloudHomeConnectionError("Unexpected energy telemetry response") from err
         if not entries:
             return []
         return entries[0].values
