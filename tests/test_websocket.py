@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
@@ -166,6 +167,20 @@ async def test_close_stops_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     assert live.closed is True
 
 
+async def test_close_before_listen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """close() before listen() starts makes listen() return without connecting."""
+    session = MagicMock()
+    ws = MELCloudHomeWebSocket(_auth(), session)
+    fetch_hash = AsyncMock(return_value="hash")
+    monkeypatch.setattr(ws, "_fetch_hash", fetch_hash)
+
+    await ws.close()
+    await asyncio.wait_for(ws.listen(), timeout=1.0)
+
+    fetch_hash.assert_not_awaited()
+    session.ws_connect.assert_not_called()
+
+
 async def test_stream_retries_on_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """A ClientError while connecting is retried rather than raised."""
     monkeypatch.setattr(websocket_module, "BACKOFF", 0.0)
@@ -229,6 +244,36 @@ async def test_unregister_callbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     on_connection.assert_not_called()
 
 
+async def test_listen_skips_bad_frame_and_failing_callback(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A non-JSON frame and a raising delta callback are logged and listen() keeps reading."""
+    monkeypatch.setattr(websocket_module, "BACKOFF", 0.0)
+    frame = [{"messageType": "unitStateChanged", "Data": {"id": "u1", "unitType": "ata", "settings": [{"name": "Power", "value": True}]}}]
+    bad = MagicMock(type=WSMsgType.TEXT)
+    bad.json.side_effect = json.JSONDecodeError("Expecting value", "not json", 0)
+    session = MagicMock()
+    session.ws_connect = MagicMock(
+        return_value=_FakeWS([bad, _FakeMessage(WSMsgType.TEXT, frame), _FakeMessage(WSMsgType.TEXT, frame)]),
+    )
+    ws = MELCloudHomeWebSocket(_auth(), session)
+    monkeypatch.setattr(ws, "_fetch_hash", AsyncMock(return_value="hash"))
+
+    deltas: list[UnitStateDelta] = []
+
+    def _on_delta(delta: UnitStateDelta) -> None:
+        deltas.append(delta)
+        if len(deltas) == 1:
+            raise RuntimeError("callback failed")
+        asyncio.get_running_loop().create_task(ws.close())
+
+    ws.register_delta_callback(_on_delta)
+    with caplog.at_level(logging.DEBUG, logger="aiomelcloudhome.websocket"):
+        await asyncio.wait_for(ws.listen(), timeout=1.0)
+
+    assert len(deltas) == 2
+    assert "Skipping invalid MELCloud Home WebSocket frame" in caplog.text
+    assert "Error in MELCloud Home WebSocket delta callback" in caplog.text
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -279,3 +324,39 @@ async def test_listen_without_connection_change_on_failed_connect(monkeypatch: p
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(ws.listen(), timeout=0.1)
     on_connection.assert_not_called()
+
+
+class _TimedWS(_FakeWS):
+    """A socket that stays up for ``uptime`` seconds on a fake clock, then closes."""
+
+    def __init__(self, clock: list[float], uptime: float) -> None:
+        super().__init__([])
+        self._clock = clock
+        self._uptime = uptime
+
+    async def __aiter__(self) -> AsyncIterator[_FakeMessage]:
+        self._clock[0] += self._uptime
+        yield _FakeMessage(WSMsgType.CLOSED)
+
+
+async def test_backoff_resets_only_after_stable_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A socket that closes right after connecting keeps backing off; one that stayed up resets the backoff."""
+    clock = [0.0]
+    sleeps: list[float] = []
+    uptimes = [0.0, 0.0, 0.0, websocket_module.STABLE_CONNECTION, 0.0]
+    session = MagicMock()
+    session.ws_connect = MagicMock(side_effect=[_TimedWS(clock, uptime) for uptime in uptimes])
+    ws = MELCloudHomeWebSocket(_auth(), session)
+    monkeypatch.setattr(ws, "_fetch_hash", AsyncMock(return_value="hash"))
+    monkeypatch.setattr(websocket_module, "monotonic", lambda: clock[0])
+
+    async def _sleep(delay: float) -> None:
+        sleeps.append(delay)
+        clock[0] += delay
+        if len(sleeps) == len(uptimes):
+            await ws.close()
+
+    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    await asyncio.wait_for(ws.listen(), timeout=1.0)
+
+    assert sleeps == [1.0, 2.0, 4.0, 1.0, 2.0]

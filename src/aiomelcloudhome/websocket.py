@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
+from time import monotonic
 from typing import Self
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, ClientWebSocketResponse, WSMsgType
@@ -19,6 +20,7 @@ WS_URL = "wss://ws.melcloudhome.com/"
 
 BACKOFF = 1.0
 MAX_BACKOFF = 60.0
+STABLE_CONNECTION = 60.0
 HEARTBEAT = 30.0
 
 
@@ -79,7 +81,7 @@ class MELCloudHomeWebSocket:
         await self.close()
 
     async def close(self) -> None:
-        """Stop the stream gracefully and tear down the active socket."""
+        """Stop the stream gracefully and tear down the active socket; the client can't be restarted."""
         self._stop.set()
         if self._ws is not None and not self._ws.closed:
             await self._ws.close()
@@ -125,11 +127,13 @@ class MELCloudHomeWebSocket:
         """
         async for delta in self._run(retry_token_errors=True):
             for callback in list(self._delta_callbacks):
-                callback(delta)
+                try:
+                    callback(delta)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    _LOGGER.exception("Error in MELCloud Home WebSocket delta callback")
 
     async def _run(self, *, retry_token_errors: bool) -> AsyncIterator[UnitStateDelta]:
         """Connect, yield deltas and reconnect with backoff until :meth:`close`."""
-        self._stop.clear()
         backoff = BACKOFF
         while not self._stop.is_set():
             try:
@@ -138,18 +142,25 @@ class MELCloudHomeWebSocket:
                 async with self._session.ws_connect(url, heartbeat=HEARTBEAT) as ws:
                     _LOGGER.debug("MELCloud Home WebSocket connected")
                     self._ws = ws
-                    backoff = BACKOFF
+                    connected_at = monotonic()
                     self._set_connected(connected=True)
                     try:
                         async for msg in ws:
                             if msg.type == WSMsgType.TEXT:
-                                for delta in parse_frame(msg.json()):
+                                try:
+                                    deltas = parse_frame(msg.json())
+                                except ValueError as err:
+                                    _LOGGER.debug("Skipping invalid MELCloud Home WebSocket frame: %s", err)
+                                    continue
+                                for delta in deltas:
                                     yield delta
                             elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
                                 _LOGGER.info("MELCloud Home WebSocket closed with type %s", msg.type)
                                 break
                     finally:
                         self._set_connected(connected=False)
+                        if monotonic() - connected_at >= STABLE_CONNECTION:
+                            backoff = BACKOFF
                 _LOGGER.debug("MELCloud Home WebSocket closed; reconnecting")
             except (ClientError, TimeoutError) as err:
                 _LOGGER.debug("MELCloud Home WebSocket connection error: %s; retrying in %.0fs", err, backoff)
