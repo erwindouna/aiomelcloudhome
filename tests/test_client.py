@@ -567,6 +567,69 @@ def test_atw_unit_rssi_none_string() -> None:
     assert unit.rssi is None
 
 
+async def test_request_invalid_json_is_connection_error(aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome) -> None:
+    """A body that is not JSON (e.g. a maintenance page) is retried and then raised as a connection error."""
+    for _ in range(_RETRY_ATTEMPTS):
+        aresponses.add(
+            "mobile.bff.melcloudhome.com",
+            "/context",
+            "GET",
+            aresponses.Response(status=200, text="<html>maintenance</html>", headers={"Content-Type": "text/html"}),
+        )
+
+    with patch("asyncio.sleep", AsyncMock()), pytest.raises(MelCloudHomeConnectionError, match="Unexpected response"):
+        await melcloudhome_client.get_context()
+    aresponses.assert_plan_strictly_followed()
+
+
+async def test_request_body_timeout_is_retried(aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome) -> None:
+    """A timeout while reading the body is retried and then raised as a timeout error."""
+    for _ in range(_RETRY_ATTEMPTS):
+        aresponses.add(
+            "mobile.bff.melcloudhome.com",
+            "/context",
+            "GET",
+            aresponses.Response(status=200, text="{}", headers={"Content-Type": "application/json"}),
+        )
+
+    with (
+        patch("asyncio.sleep", AsyncMock()),
+        patch.object(aiohttp.ClientResponse, "read", side_effect=TimeoutError),
+        pytest.raises(MelCloudHomeTimeoutError),
+    ):
+        await melcloudhome_client.get_context()
+    aresponses.assert_plan_strictly_followed()
+
+
+async def test_get_context_unexpected_shape(aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome) -> None:
+    """A context that does not match the model is raised as a connection error."""
+    aresponses.add(
+        "mobile.bff.melcloudhome.com",
+        "/context",
+        "GET",
+        aresponses.Response(
+            status=200, text=json.dumps({"buildings": [{"id": "b1", "airToAirUnits": []}]}), headers={"Content-Type": "application/json"}
+        ),
+    )
+
+    with pytest.raises(MelCloudHomeConnectionError, match="Unexpected context response"):
+        await melcloudhome_client.get_context()
+
+
+async def test_get_energy_telemetry_unexpected_shape(aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome) -> None:
+    """Energy telemetry that does not match the model is raised as a connection error."""
+    body = {"measureData": [{"type": "x", "values": [{"time": "t", "value": None}]}]}
+    aresponses.add(
+        "mobile.bff.melcloudhome.com",
+        "/telemetry/telemetry/energy/u1",
+        "GET",
+        aresponses.Response(status=200, text=json.dumps(body), headers={"Content-Type": "application/json"}),
+    )
+
+    with pytest.raises(MelCloudHomeConnectionError, match="Unexpected energy telemetry response"):
+        await melcloudhome_client.get_energy_telemetry("u1", datetime(2026, 1, 1), datetime(2026, 1, 2))
+
+
 async def test_request_renews_token_and_retries_once_on_401(aresponses: ResponsesMockServer) -> None:
     """A 401 from the API renews the access token and retries the request once."""
     aresponses.add("mobile.bff.melcloudhome.com", "/context", "GET", aresponses.Response(status=401, text="Unauthorized"))
