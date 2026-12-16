@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
+from time import monotonic
 from typing import Self
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, ClientWebSocketResponse, WSMsgType
@@ -19,6 +20,7 @@ WS_URL = "wss://ws.melcloudhome.com/"
 
 BACKOFF = 1.0
 MAX_BACKOFF = 60.0
+STABLE_CONNECTION = 60.0
 HEARTBEAT = 30.0
 
 
@@ -138,7 +140,7 @@ class MELCloudHomeWebSocket:
                 async with self._session.ws_connect(url, heartbeat=HEARTBEAT) as ws:
                     _LOGGER.debug("MELCloud Home WebSocket connected")
                     self._ws = ws
-                    backoff = BACKOFF
+                    connected_at = monotonic()
                     self._set_connected(connected=True)
                     try:
                         async for msg in ws:
@@ -150,6 +152,8 @@ class MELCloudHomeWebSocket:
                                 break
                     finally:
                         self._set_connected(connected=False)
+                        if monotonic() - connected_at >= STABLE_CONNECTION:
+                            backoff = BACKOFF
                 _LOGGER.debug("MELCloud Home WebSocket closed; reconnecting")
             except (ClientError, TimeoutError) as err:
                 _LOGGER.debug("MELCloud Home WebSocket connection error: %s; retrying in %.0fs", err, backoff)

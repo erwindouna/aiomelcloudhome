@@ -279,3 +279,39 @@ async def test_listen_without_connection_change_on_failed_connect(monkeypatch: p
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(ws.listen(), timeout=0.1)
     on_connection.assert_not_called()
+
+
+class _TimedWS(_FakeWS):
+    """A socket that stays up for ``uptime`` seconds on a fake clock, then closes."""
+
+    def __init__(self, clock: list[float], uptime: float) -> None:
+        super().__init__([])
+        self._clock = clock
+        self._uptime = uptime
+
+    async def __aiter__(self) -> AsyncIterator[_FakeMessage]:
+        self._clock[0] += self._uptime
+        yield _FakeMessage(WSMsgType.CLOSED)
+
+
+async def test_backoff_resets_only_after_stable_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A socket that closes right after connecting keeps backing off; one that stayed up resets the backoff."""
+    clock = [0.0]
+    sleeps: list[float] = []
+    uptimes = [0.0, 0.0, 0.0, websocket_module.STABLE_CONNECTION, 0.0]
+    session = MagicMock()
+    session.ws_connect = MagicMock(side_effect=[_TimedWS(clock, uptime) for uptime in uptimes])
+    ws = MELCloudHomeWebSocket(_auth(), session)
+    monkeypatch.setattr(ws, "_fetch_hash", AsyncMock(return_value="hash"))
+    monkeypatch.setattr(websocket_module, "monotonic", lambda: clock[0])
+
+    async def _sleep(delay: float) -> None:
+        sleeps.append(delay)
+        clock[0] += delay
+        if len(sleeps) == len(uptimes):
+            await ws.close()
+
+    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    await asyncio.wait_for(ws.listen(), timeout=1.0)
+
+    assert sleeps == [1.0, 2.0, 4.0, 1.0, 2.0]
