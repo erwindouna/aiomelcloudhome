@@ -16,6 +16,7 @@ from aiomelcloudhome.aiomelcloudhome import _RETRY_ATTEMPTS
 from aiomelcloudhome.auth import AbstractAuth, MelCloudHomeAuth, _generate_pkce_pair
 from aiomelcloudhome.models.ata import ATAUnit
 from aiomelcloudhome.models.atw import ATWUnit, ATWZoneMode
+from tests import load_fixture
 
 
 async def test_client_creates_own_session() -> None:
@@ -690,3 +691,41 @@ async def test_request_static_token_401_not_retried(aresponses: ResponsesMockSer
             await client.get_context()
 
     aresponses.assert_plan_strictly_followed()
+
+
+async def test_debug_log_redacts_personal_fields(
+    aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The debug log of a response leaves out the user's email and name."""
+    aresponses.add(
+        "mobile.bff.melcloudhome.com",
+        "/context",
+        "GET",
+        aresponses.Response(status=200, text=json.dumps(load_fixture("context.json")), headers={"Content-Type": "application/json"}),
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="aiomelcloudhome.aiomelcloudhome"):
+        await melcloudhome_client.get_context()
+
+    assert "API response for GET /context" in caplog.text
+    assert "My Home" in caplog.text
+    for value in ("user@example.com", "'First'", "'Last'"):
+        assert value not in caplog.text
+
+
+async def test_response_not_formatted_without_debug(
+    aresponses: ResponsesMockServer, melcloudhome_client: MELCloudHome, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without debug logging the response is not redacted or logged."""
+    aresponses.add(
+        "mobile.bff.melcloudhome.com",
+        "/context",
+        "GET",
+        aresponses.Response(status=200, text=json.dumps(load_fixture("context.json")), headers={"Content-Type": "application/json"}),
+    )
+
+    with caplog.at_level(logging.INFO, logger="aiomelcloudhome.aiomelcloudhome"), patch("aiomelcloudhome.aiomelcloudhome._redact") as mock_redact:
+        await melcloudhome_client.get_context()
+
+    mock_redact.assert_not_called()
+    assert "API response" not in caplog.text
