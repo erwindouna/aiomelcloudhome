@@ -158,6 +158,18 @@ def test_missing_id_ignored() -> None:
     assert UnitStateDelta.from_message({"messageType": "unitStateChanged", "Data": {"unitType": "ata"}}) is None
 
 
+def test_data_not_a_dict_ignored() -> None:
+    """A message whose Data is not an object is skipped."""
+    assert UnitStateDelta.from_message({"messageType": "unitStateChanged", "Data": [{"id": "u1"}]}) is None
+
+
+def test_settings_null_has_no_changes() -> None:
+    """A message with null settings gives a delta without changes."""
+    delta = UnitStateDelta.from_message({"messageType": "unitStateChanged", "Data": {"id": "u1", "unitType": "ata", "settings": None}})
+    assert delta is not None
+    assert delta.changes == {}
+
+
 def test_parse_frame_non_list() -> None:
     """A non-list payload parses to an empty list."""
     assert parse_frame({"not": "a list"}) == []
