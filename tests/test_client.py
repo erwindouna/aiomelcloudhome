@@ -562,7 +562,7 @@ async def test_request_body_timeout_is_retried(aresponses: ResponsesMockServer, 
 
     with (
         patch("asyncio.sleep", AsyncMock()),
-        patch.object(aiohttp.ClientResponse, "text", side_effect=TimeoutError),
+        patch.object(aiohttp.ClientResponse, "read", side_effect=TimeoutError),
         pytest.raises(MelCloudHomeTimeoutError),
     ):
         await melcloudhome_client.get_context()
