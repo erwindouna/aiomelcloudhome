@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
@@ -227,6 +228,36 @@ async def test_unregister_callbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     await asyncio.wait_for(ws.listen(), timeout=1.0)
     on_delta.assert_not_called()
     on_connection.assert_not_called()
+
+
+async def test_listen_skips_bad_frame_and_failing_callback(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A non-JSON frame and a raising delta callback are logged and listen() keeps reading."""
+    monkeypatch.setattr(websocket_module, "BACKOFF", 0.0)
+    frame = [{"messageType": "unitStateChanged", "Data": {"id": "u1", "unitType": "ata", "settings": [{"name": "Power", "value": True}]}}]
+    bad = MagicMock(type=WSMsgType.TEXT)
+    bad.json.side_effect = json.JSONDecodeError("Expecting value", "not json", 0)
+    session = MagicMock()
+    session.ws_connect = MagicMock(
+        return_value=_FakeWS([bad, _FakeMessage(WSMsgType.TEXT, frame), _FakeMessage(WSMsgType.TEXT, frame)]),
+    )
+    ws = MELCloudHomeWebSocket(_auth(), session)
+    monkeypatch.setattr(ws, "_fetch_hash", AsyncMock(return_value="hash"))
+
+    deltas: list[UnitStateDelta] = []
+
+    def _on_delta(delta: UnitStateDelta) -> None:
+        deltas.append(delta)
+        if len(deltas) == 1:
+            raise RuntimeError("callback failed")
+        asyncio.get_running_loop().create_task(ws.close())
+
+    ws.register_delta_callback(_on_delta)
+    with caplog.at_level(logging.DEBUG, logger="aiomelcloudhome.websocket"):
+        await asyncio.wait_for(ws.listen(), timeout=1.0)
+
+    assert len(deltas) == 2
+    assert "Skipping invalid MELCloud Home WebSocket frame" in caplog.text
+    assert "Error in MELCloud Home WebSocket delta callback" in caplog.text
 
 
 @pytest.mark.parametrize(

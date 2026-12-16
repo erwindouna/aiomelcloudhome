@@ -25,12 +25,12 @@ class UnitStateDelta(BaseModel):
         """Build a delta from a single ``unitStateChanged`` message, or None if not applicable."""
         if message.get("messageType") != MESSAGE_TYPE_UNIT_STATE_CHANGED:
             return None
-        data = message.get("Data") or {}
-        unit_id = data.get("id")
-        if not unit_id:
+        data = message.get("Data")
+        if not isinstance(data, dict) or not (unit_id := data.get("id")):
             return None
         unit_type = str(data.get("unitType", "")).lower()
-        raw_settings = [s for s in data.get("settings", []) if isinstance(s, dict) and "name" in s]
+        settings = data.get("settings")
+        raw_settings = [s for s in settings if isinstance(s, dict) and "name" in s] if isinstance(settings, list) else []
 
         changes: dict[str, Any] = {}
         for setting in raw_settings:

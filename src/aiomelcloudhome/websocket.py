@@ -125,7 +125,10 @@ class MELCloudHomeWebSocket:
         """
         async for delta in self._run(retry_token_errors=True):
             for callback in list(self._delta_callbacks):
-                callback(delta)
+                try:
+                    callback(delta)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    _LOGGER.exception("Error in MELCloud Home WebSocket delta callback")
 
     async def _run(self, *, retry_token_errors: bool) -> AsyncIterator[UnitStateDelta]:
         """Connect, yield deltas and reconnect with backoff until :meth:`close`."""
@@ -143,7 +146,12 @@ class MELCloudHomeWebSocket:
                     try:
                         async for msg in ws:
                             if msg.type == WSMsgType.TEXT:
-                                for delta in parse_frame(msg.json()):
+                                try:
+                                    deltas = parse_frame(msg.json())
+                                except ValueError as err:
+                                    _LOGGER.debug("Skipping invalid MELCloud Home WebSocket frame: %s", err)
+                                    continue
+                                for delta in deltas:
                                     yield delta
                             elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
                                 _LOGGER.info("MELCloud Home WebSocket closed with type %s", msg.type)
