@@ -167,6 +167,20 @@ async def test_close_stops_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     assert live.closed is True
 
 
+async def test_close_before_listen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """close() before listen() starts makes listen() return without connecting."""
+    session = MagicMock()
+    ws = MELCloudHomeWebSocket(_auth(), session)
+    fetch_hash = AsyncMock(return_value="hash")
+    monkeypatch.setattr(ws, "_fetch_hash", fetch_hash)
+
+    await ws.close()
+    await asyncio.wait_for(ws.listen(), timeout=1.0)
+
+    fetch_hash.assert_not_awaited()
+    session.ws_connect.assert_not_called()
+
+
 async def test_stream_retries_on_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """A ClientError while connecting is retried rather than raised."""
     monkeypatch.setattr(websocket_module, "BACKOFF", 0.0)

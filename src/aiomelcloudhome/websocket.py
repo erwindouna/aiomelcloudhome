@@ -81,7 +81,7 @@ class MELCloudHomeWebSocket:
         await self.close()
 
     async def close(self) -> None:
-        """Stop the stream gracefully and tear down the active socket."""
+        """Stop the stream gracefully and tear down the active socket; the client can't be restarted."""
         self._stop.set()
         if self._ws is not None and not self._ws.closed:
             await self._ws.close()
@@ -134,7 +134,6 @@ class MELCloudHomeWebSocket:
 
     async def _run(self, *, retry_token_errors: bool) -> AsyncIterator[UnitStateDelta]:
         """Connect, yield deltas and reconnect with backoff until :meth:`close`."""
-        self._stop.clear()
         backoff = BACKOFF
         while not self._stop.is_set():
             try:
