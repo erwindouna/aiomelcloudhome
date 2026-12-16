@@ -41,6 +41,16 @@ _LOGGER = logging.getLogger(__name__)
 _RETRY_ATTEMPTS = 3
 _RETRY_WAIT_MIN = 0.5
 _RETRY_WAIT_MAX = 2.0
+_REDACTED_KEYS = frozenset({"email", "firstname", "lastname"})
+
+
+def _redact(data: Any) -> Any:
+    """Return ``data`` with personal fields (email, names) replaced, for logging."""
+    if isinstance(data, dict):
+        return {key: "**REDACTED**" if key.casefold() in _REDACTED_KEYS else _redact(value) for key, value in data.items()}
+    if isinstance(data, list):
+        return [_redact(item) for item in data]
+    return data
 
 
 def _get_key(data: dict[str, Any], key: str) -> Any:
@@ -146,8 +156,9 @@ class MELCloudHome:
                     response.raise_for_status()
                     if response.content_length == 0 or response.status in (204, 304):
                         return {}
-                    _LOGGER.debug("API response for %s %s: %s", method, uri, await response.text())
                     data = await response.json(content_type=None)
+                    if _LOGGER.isEnabledFor(logging.DEBUG):
+                        _LOGGER.debug("API response for %s %s: %s", method, uri, _redact(data))
                 except TimeoutError as err:
                     raise MelCloudHomeTimeoutError(f"Request timed out: {err}") from err
                 except ClientResponseError as err:
