@@ -3,11 +3,7 @@ name: Dependabot auto-merge
 
 # yamllint disable-line rule:truthy
 on:
-  pull_request_target:
-
-# SAFETY: this workflow runs with a write token in the context of the base
-# branch. Never add a checkout of the PR head ref here, and never execute
-# anything from the PR itself.
+  pull_request:
 
 permissions:
   contents: write
