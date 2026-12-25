@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from time import monotonic
 from typing import Self
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, ClientWebSocketResponse, WSMsgType
+from aiohttp import ClientError, ClientSession, ClientTimeout, ClientWebSocketResponse, WSMessage, WSMsgType
 from yarl import URL
 
 from .auth import AbstractAuth
@@ -22,6 +22,15 @@ BACKOFF = 1.0
 MAX_BACKOFF = 60.0
 STABLE_CONNECTION = 60.0
 HEARTBEAT = 30.0
+
+
+def _parse_message(msg: WSMessage) -> list[UnitStateDelta]:
+    """Return the deltas in a text message, or none if the frame is invalid."""
+    try:
+        return parse_frame(msg.json())
+    except ValueError as err:
+        _LOGGER.debug("Skipping invalid MELCloud Home WebSocket frame: %s", err)
+        return []
 
 
 class MELCloudHomeWebSocket:
@@ -147,12 +156,7 @@ class MELCloudHomeWebSocket:
                     try:
                         async for msg in ws:
                             if msg.type == WSMsgType.TEXT:
-                                try:
-                                    deltas = parse_frame(msg.json())
-                                except ValueError as err:
-                                    _LOGGER.debug("Skipping invalid MELCloud Home WebSocket frame: %s", err)
-                                    continue
-                                for delta in deltas:
+                                for delta in _parse_message(msg):
                                     yield delta
                             elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
                                 _LOGGER.info("MELCloud Home WebSocket closed with type %s", msg.type)
